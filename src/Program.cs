@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
@@ -44,11 +45,15 @@ namespace FolderSwitch
         private readonly ContextMenuStrip menu = new ContextMenuStrip();
         private readonly NotifyIcon tray = new NotifyIcon();
         private readonly ToolStripMenuItem startupItem = new ToolStripMenuItem("开机自启动");
+        private readonly ToolStripMenuItem updateItem = new ToolStripMenuItem("发现新版本");
         private readonly StartupRegistration startup = new StartupRegistration(Application.ExecutablePath);
-        private Stream trayIconResource;
+        private readonly CancellationTokenSource updateCancellation = new CancellationTokenSource();
+        private readonly List<IDisposable> trayIconResources = new List<IDisposable>();
         private Icon trayIcon;
-        private Stream pausedTrayIconResource;
         private Icon pausedTrayIcon;
+        private Icon updateTrayIcon;
+        private Icon pausedUpdateTrayIcon;
+        private Version availableVersion;
         private IntPtr hook;
         private WindowReference lastWindow;
         private Task<string> activeRead;
@@ -71,23 +76,75 @@ namespace FolderSwitch
                 menu.Items.Add("暂停自动切换", null, TogglePause);
                 startupItem.Click += ToggleStartup;
                 menu.Items.Add(startupItem);
+                menu.Items.Add("版本 v" + AppUpdates.CurrentVersion, null,
+                    (sender, args) => OpenProjectPage(AppUpdates.RepositoryUrl));
+                updateItem.Click += (sender, args) => OpenProjectPage(AppUpdates.LatestReleaseUrl);
+                menu.Items.Add(updateItem);
                 menu.Items.Add(new ToolStripSeparator());
                 menu.Items.Add("退出", null, (sender, args) => ExitThread());
                 menu.Opening += UpdateStartupMenu;
-                // 在 EXE 内部读取随系统托盘大小选择的 ICO 帧，不需要外部资源文件。
-                trayIconResource = typeof(TrayContext).Assembly.GetManifestResourceStream("FolderSwitch.TrayIcon.ico");
-                trayIcon = new Icon(trayIconResource, SystemInformation.SmallIconSize);
-                pausedTrayIconResource = typeof(TrayContext).Assembly.GetManifestResourceStream("FolderSwitch.PausedTrayIcon.ico");
-                pausedTrayIcon = new Icon(pausedTrayIconResource, SystemInformation.SmallIconSize);
+                trayIcon = LoadTrayIcon("TrayIcon");
+                pausedTrayIcon = LoadTrayIcon("PausedTrayIcon");
+                updateTrayIcon = LoadTrayIcon("UpdateTrayIcon");
+                pausedUpdateTrayIcon = LoadTrayIcon("PausedUpdateTrayIcon");
                 UpdateTrayAppearance();
                 tray.ContextMenuStrip = menu;
                 tray.Visible = true;
                 QueueForeground(hook, Native.EventForeground, Native.GetForegroundWindow(), 0, 0, 0, 0);
+                dispatcher.BeginInvoke((Action)CheckForUpdateOnStartup);
             }
             catch
             {
                 Dispose();
                 throw;
+            }
+        }
+
+        // 按系统托盘尺寸从 EXE 选择图标，并保留图标所依赖的资源流。
+        private Icon LoadTrayIcon(string name)
+        {
+            Stream stream = typeof(TrayContext).Assembly.GetManifestResourceStream("FolderSwitch." + name + ".ico");
+            if (stream == null)
+                throw new InvalidOperationException("Missing tray icon resource: " + name);
+            trayIconResources.Add(stream);
+            Icon icon = new Icon(stream, SystemInformation.SmallIconSize);
+            trayIconResources.Add(icon);
+            return icon;
+        }
+
+        // 只在托盘首次启动后检查一次，检查结果回到界面线程再更新状态。
+        private async void CheckForUpdateOnStartup()
+        {
+            if (disposed)
+                return;
+
+            try
+            {
+                Version latest = await AppUpdates.CheckLatestAsync(AppUpdates.CurrentVersion, updateCancellation.Token);
+                if (!disposed && latest != null)
+                {
+                    availableVersion = latest;
+                    UpdateTrayAppearance();
+                }
+            }
+            catch (OperationCanceledException) { /* 退出或请求超时。 */ }
+            catch (System.Net.Http.HttpRequestException error)
+            {
+                Debug.WriteLine(error);
+            }
+        }
+
+        // 菜单点击使用系统默认浏览器打开固定的项目地址。
+        private static void OpenProjectPage(string url)
+        {
+            try
+            {
+                using (Process browser = Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })) { }
+            }
+            catch (Win32Exception error)
+            {
+                MessageBox.Show("无法打开浏览器。\r\n" + error.Message, "目录速切",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
@@ -241,11 +298,18 @@ namespace FolderSwitch
             UpdateTrayAppearance();
         }
 
-        // 图标和悬停提示跟随同一个暂停状态，切换菜单后立即刷新托盘。
+        // 暂停与更新提示分别控制底图和红点，两种状态同时生效。
         private void UpdateTrayAppearance()
         {
-            tray.Icon = paused ? pausedTrayIcon : trayIcon;
+            bool hasUpdate = availableVersion != null;
+            if (hasUpdate)
+                tray.Icon = paused ? pausedUpdateTrayIcon : updateTrayIcon;
+            else
+                tray.Icon = paused ? pausedTrayIcon : trayIcon;
             tray.Text = paused ? "目录速切（已暂停）" : "目录速切";
+            updateItem.Available = hasUpdate;
+            if (hasUpdate)
+                updateItem.Text = "发现新版本 v" + availableVersion;
         }
 
         // 打开菜单时重新读取登记状态，能反映在程序外部移除启动项的变动。
@@ -285,18 +349,14 @@ namespace FolderSwitch
             if (disposing && !disposed)
             {
                 disposed = true;
+                updateCancellation.Cancel();
+                updateCancellation.Dispose();
                 if (hook != IntPtr.Zero)
                     Native.UnhookWinEvent(hook);
                 tray.Visible = false;
                 tray.Dispose();
-                if (trayIcon != null)
-                    trayIcon.Dispose();
-                if (trayIconResource != null)
-                    trayIconResource.Dispose();
-                if (pausedTrayIcon != null)
-                    pausedTrayIcon.Dispose();
-                if (pausedTrayIconResource != null)
-                    pausedTrayIconResource.Dispose();
+                for (int index = trayIconResources.Count - 1; index >= 0; index--)
+                    trayIconResources[index].Dispose();
                 menu.Dispose();
                 dispatcher.Dispose();
             }

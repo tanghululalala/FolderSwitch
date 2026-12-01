@@ -45,6 +45,7 @@ namespace FolderSwitch
             Console.WriteLine("17 focus sequence checks passed.");
             FolderPathTests.Run();
             StartupRegistrationTests.Run();
+            AppUpdatesTests.Run();
         }
 
         private static WindowReference Window(int handle, uint process, WindowKind kind, int owner = 0)

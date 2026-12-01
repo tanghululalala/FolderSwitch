@@ -9,20 +9,22 @@ internal static class NewTrayIcon
 {
     private static void Main(string[] args)
     {
-        WriteIcon(args[0], false);
-        WriteIcon(args[1], true);
-        if (args.Length > 2)
-            WritePreview(args[2]);
+        WriteIcon(args[0], false, false);
+        WriteIcon(args[1], true, false);
+        WriteIcon(args[2], false, true);
+        WriteIcon(args[3], true, true);
+        if (args.Length > 4)
+            WritePreview(args[4]);
     }
 
     // 两种状态使用相同的尺寸集合，切换时尺寸和轮廓保持一致。
-    private static void WriteIcon(string path, bool paused)
+    private static void WriteIcon(string path, bool paused, bool hasUpdate)
     {
         int[] sizes = { 16, 20, 24, 32, 40, 48, 64 };
         List<byte[]> frames = new List<byte[]>();
         foreach (int size in sizes)
         {
-            using (Bitmap icon = Draw(size, paused))
+            using (Bitmap icon = Draw(size, paused, hasUpdate))
                 frames.Add(EncodeFrame(icon));
         }
 
@@ -51,7 +53,7 @@ internal static class NewTrayIcon
     }
 
     // 以 16 像素对齐纯色底和符号，运行与暂停在颜色与形状上同时区分。
-    private static Bitmap Draw(int size, bool paused)
+    private static Bitmap Draw(int size, bool paused, bool hasUpdate)
     {
         Bitmap image = new Bitmap(size, size, PixelFormat.Format32bppArgb);
         using (Graphics graphics = Graphics.FromImage(image))
@@ -79,6 +81,14 @@ internal static class NewTrayIcon
                 graphics.FillPolygon(symbol, new[] { new Point(4, 7), new Point(8, 7), new Point(8, 4),
                     new Point(12, 8), new Point(8, 12), new Point(8, 9), new Point(4, 9) });
             }
+
+            // 白边把红点从底色和任务栏背景中分离，图标原有的状态符号始终可见。
+            if (hasUpdate)
+            {
+                graphics.FillEllipse(Brushes.White, 9.75f, 0.25f, 6, 6);
+                using (Brush indicator = new SolidBrush(Color.FromArgb(225, 24, 55)))
+                    graphics.FillEllipse(indicator, 10.75f, 1.25f, 4, 4);
+            }
         }
         return image;
     }
@@ -87,8 +97,8 @@ internal static class NewTrayIcon
     private static void WritePreview(string path)
     {
         using (Bitmap preview = new Bitmap(112, 112))
-        using (Bitmap running = Draw(16, false))
-        using (Bitmap paused = Draw(16, true))
+        using (Bitmap running = Draw(16, false, true))
+        using (Bitmap paused = Draw(16, true, true))
         using (Graphics graphics = Graphics.FromImage(preview))
         using (Brush dark = new SolidBrush(Color.FromArgb(44, 45, 47)))
         {
